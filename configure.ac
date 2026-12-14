@@ -145,6 +145,16 @@ AC_ARG_WITH([sctp],
 
 AC_CHECK_HEADERS([linux/tcp.h])
 
+# Check for sendmmsg()/recvmmsg(), used to batch UDP datagrams.
+# glibc declares struct mmsghdr only with _GNU_SOURCE.
+AC_CHECK_FUNCS([sendmmsg recvmmsg])
+AC_CHECK_TYPES([struct mmsghdr], [], [], [[#define _GNU_SOURCE
+#include <sys/socket.h>]])
+if test "x$ac_cv_func_sendmmsg" = "xyes" && test "x$ac_cv_func_recvmmsg" = "xyes" &&
+   test "x$ac_cv_type_struct_mmsghdr" = "xyes"; then
+    AC_DEFINE([HAVE_UDP_MMSG], [1], [Have sendmmsg(), recvmmsg() and struct mmsghdr.])
+fi
+
 # Check for SCTP support
 if $try_sctp; then
 AC_CHECK_HEADERS([sys/socket.h])

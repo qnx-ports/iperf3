@@ -359,6 +359,16 @@ get_optional_features(void)
     numfeatures++;
 #endif /* HAVE_UDP_GRO || HAVE_UDP_SEGMENT */
 
+#if defined(HAVE_UDP_MMSG)
+    if (numfeatures > 0) {
+	strncat(features, ", ",
+		sizeof(features) - strlen(features) - 1);
+    }
+    strncat(features, "sendmmsg / recvmmsg",
+	sizeof(features) - strlen(features) - 1);
+    numfeatures++;
+#endif /* HAVE_UDP_MMSG */
+
     if (numfeatures == 0) {
 	strncat(features, "None",
 		sizeof(features) - strlen(features) - 1);

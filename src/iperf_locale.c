@@ -82,6 +82,7 @@
 #include "version.h"
 
 #include <inttypes.h>
+#include <sys/socket.h>
 
 #ifdef __cplusplus
 extern    "C"
@@ -136,6 +137,18 @@ const char usage_longstr[] = "Usage: iperf3 [-s|-c host] [options]\n"
 #if defined(HAVE_IPPROTO_MPTCP)
                            "  -m, --mptcp               use MPTCP rather than plain TCP\n"
 #endif
+#if defined(HAVE_UDP_MMSG)
+                           "  --send-mmsg[=#]           send UDP datagrams in batches of # with sendmmsg\n"
+                           "                            (default 10, applies to what this side sends)\n"
+                           "  --recv-mmsg[=#]           receive UDP datagrams in batches of up to # with recvmmsg\n"
+                           "                            (default 10, applies to what this side receives)\n"
+                           "  --recv-mmsg-wait-all      wait until a receive batch is complete\n"
+                           "  --recv-mmsg-time[=#]      timeout passed to recvmmsg, in ms (default 1)\n"
+#endif /* HAVE_UDP_MMSG */
+#if defined(SO_RCVLOWAT)
+                           "  --recvlowat[=#[KMG]]      TCP receive low-water mark of this side\n"
+                           "                            (default: the block size)\n"
+#endif /* SO_RCVLOWAT */
                            "  -d, --debug[=#]           emit debugging output\n"
                            "                            (optional \"=\" and debug level: 1-4. Default is 4 - all messages)\n"
                            "  -v, --version             show version information and quit\n"

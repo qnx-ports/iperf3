@@ -61,4 +61,12 @@ int iperf_udp_connect(struct iperf_test *);
 int iperf_udp_init(struct iperf_test *);
 
 
+/* Datagrams one send call of this stream carries (1 without sendmmsg()) */
+int iperf_udp_send_batch(struct iperf_stream *);
+
+/* Blocks (datagrams) in "bytes" returned by one send or receive call */
+int iperf_udp_blocks(struct iperf_stream *, int bytes);
+
+void iperf_udp_free_mmsg(struct iperf_stream *);
+
 #endif
