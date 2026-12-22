@@ -802,7 +802,7 @@ iperf_run_client(struct iperf_test * test)
                         sp->done = 1;
                         if (sp->thread_created == 1) {
                             rc = pthread_cancel(sp->thr);
-                            if (rc != 0 && rc != ESRCH) {
+                            if (rc != 0 && !PTHREAD_CANCEL_THREAD_GONE(rc)) {
                                 i_errno = IEPTHREADCANCEL;
                                 errno = rc;
                                 iperf_err(test, "sender cancel in pthread_cancel - %s", iperf_strerror(i_errno));
@@ -843,7 +843,7 @@ iperf_run_client(struct iperf_test * test)
             sp->done = 1;
             if (sp->thread_created == 1) {
                 rc = pthread_cancel(sp->thr);
-                if (rc != 0 && rc != ESRCH) {
+                if (rc != 0 && !PTHREAD_CANCEL_THREAD_GONE(rc)) {
                     i_errno = IEPTHREADCANCEL;
                     errno = rc;
                     iperf_err(test, "receiver cancel in pthread_cancel - %s", iperf_strerror(i_errno));
@@ -890,7 +890,7 @@ iperf_run_client(struct iperf_test * test)
         int rc;
         if (sp->thread_created == 1) {
             rc = pthread_cancel(sp->thr);
-            if (rc != 0 && rc != ESRCH) {
+            if (rc != 0 && !PTHREAD_CANCEL_THREAD_GONE(rc)) {
                 i_errno = IEPTHREADCANCEL;
                 errno = rc;
                 iperf_err(test, "cleanup_and_fail in pthread_cancel - %s", iperf_strerror(i_errno));

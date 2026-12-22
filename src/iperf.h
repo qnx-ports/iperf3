@@ -483,6 +483,17 @@ struct iperf_test
 #define MAX_BURST 1000
 #define DEFAULT_MMSG 10
 #define DEFAULT_MMSG_TIME 1 /* ms */
+
+/*
+ * Return values of pthread_cancel() for a thread that has already ended.  Before
+ * QNX SDP 8.0.7 pthread_cancel() returns EFAULT instead of ESRCH there, and
+ * pthread_join() still succeeds.  Accepting EFAULT is harmless where it is fixed.
+ */
+#if defined(__QNX__)
+#define PTHREAD_CANCEL_THREAD_GONE(rc) ((rc) == ESRCH || (rc) == EFAULT)
+#else
+#define PTHREAD_CANCEL_THREAD_GONE(rc) ((rc) == ESRCH)
+#endif
 #define MAX_MSS (32 * 1024 - 1)
 #define MAX_STREAMS 128
 
