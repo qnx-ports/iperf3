@@ -199,6 +199,13 @@ struct iperf_settings
     int       gso_bf_size;
     int       gro;
     int       gro_bf_size;
+    /* UDP batching of this process, not exchanged with the peer */
+    int       send_mmsg;            /* datagrams per sendmmsg(), 0: not used */
+    int       recv_mmsg;            /* datagrams per recvmmsg(), 0: not used */
+    int       recv_mmsg_wait_all;   /* wait until a batch is complete */
+    int       recv_mmsg_time;       /* recvmmsg() timeout in ms, 0: none */
+    /* SO_RCVLOWAT of TCP data sockets of this process: 0: not set, -1: block size */
+    int       recvlowat;
 };
 
 struct iperf_test;
@@ -261,6 +268,8 @@ struct iperf_stream
     SLIST_ENTRY(iperf_stream) streams;
 
     void     *data;
+
+    struct iperf_udp_mmsg *mmsg;	/* sendmmsg()/recvmmsg() state */
 };
 
 struct protocol {
@@ -472,6 +481,19 @@ struct iperf_test
 #define MAX_TIME 86400
 #define MAX_OMIT_TIME 600
 #define MAX_BURST 1000
+#define DEFAULT_MMSG 10
+#define DEFAULT_MMSG_TIME 1 /* ms */
+
+/*
+ * Return values of pthread_cancel() for a thread that has already ended.  Before
+ * QNX SDP 8.0.7 pthread_cancel() returns EFAULT instead of ESRCH there, and
+ * pthread_join() still succeeds.  Accepting EFAULT is harmless where it is fixed.
+ */
+#if defined(__QNX__)
+#define PTHREAD_CANCEL_THREAD_GONE(rc) ((rc) == ESRCH || (rc) == EFAULT)
+#else
+#define PTHREAD_CANCEL_THREAD_GONE(rc) ((rc) == ESRCH)
+#endif
 #define MAX_MSS (32 * 1024 - 1)
 #define MAX_STREAMS 128
 

@@ -24,6 +24,9 @@
  * This code is distributed under a BSD style license, see the LICENSE
  * file for complete information.
  */
+#ifndef _GNU_SOURCE
+# define _GNU_SOURCE
+#endif
 #include "iperf_config.h"
 
 #include <stdio.h>
@@ -52,6 +55,226 @@
 #include "net.h"
 #include "cjson.h"
 
+#if defined(HAVE_UDP_MMSG)
+
+#define MMSG_HEADER_MAX 16 /* sec + usec + 64-bit pcount */
+
+struct iperf_udp_mmsg {
+    struct mmsghdr *msgs;
+    struct iovec *iovs;         /* sending: header and payload per datagram */
+    char *data;                 /* sending: headers, receiving: datagrams */
+};
+
+static int
+use_send_mmsg(struct iperf_stream *sp)
+{
+    return sp->test->protocol->id == Pudp && sp->settings->send_mmsg &&
+        !sp->settings->gso && sp->diskfile_fd < 0;
+}
+
+static int
+use_recv_mmsg(struct iperf_stream *sp)
+{
+    /* --skip-rx-copy and GRO have their own receive methods */
+    return sp->settings->recv_mmsg && !sp->settings->skip_rx_copy &&
+        !sp->settings->gro && sp->diskfile_fd < 0;
+}
+
+/* Allocate the state of "count" datagrams on first use of a stream */
+static struct iperf_udp_mmsg *
+alloc_mmsg(int count, int iovs_per_msg, size_t data_per_msg)
+{
+    struct iperf_udp_mmsg *mm;
+    int i;
+
+    mm = calloc(1, sizeof(*mm));
+    if (mm == NULL)
+        return NULL;
+    mm->msgs = calloc(count, sizeof(*mm->msgs));
+    mm->iovs = calloc((size_t) count * iovs_per_msg, sizeof(*mm->iovs));
+    mm->data = calloc(count, data_per_msg);
+    if (mm->msgs == NULL || mm->iovs == NULL || mm->data == NULL) {
+        free(mm->msgs);
+        free(mm->iovs);
+        free(mm->data);
+        free(mm);
+        return NULL;
+    }
+    for (i = 0; i < count; i++) {
+        mm->msgs[i].msg_hdr.msg_iov = &mm->iovs[i * iovs_per_msg];
+        mm->msgs[i].msg_hdr.msg_iovlen = iovs_per_msg;
+    }
+    return mm;
+}
+
+/*
+ * Send a batch of datagrams with sendmmsg(). Every datagram has its own header
+ * and all of them share the payload of the stream buffer.
+ */
+static int
+udp_send_mmsg(struct iperf_stream *sp)
+{
+    struct iperf_test *test = sp->test;
+    int blksize = sp->settings->blksize;
+    int header_len = test->udp_counters_64bit ? MMSG_HEADER_MAX : 12;
+    int count = iperf_udp_send_batch(sp);
+    struct iperf_time before;
+    uint32_t sec, usec;
+    int i, sent;
+
+    if (sp->mmsg == NULL) {
+        sp->mmsg = alloc_mmsg(count, 2, MMSG_HEADER_MAX);
+        if (sp->mmsg == NULL)
+            return NET_HARDERROR;
+        for (i = 0; i < count; i++) {
+            struct iovec *iov = sp->mmsg->msgs[i].msg_hdr.msg_iov;
+
+            iov[0].iov_base = sp->mmsg->data + i * MMSG_HEADER_MAX;
+            iov[0].iov_len = header_len;
+            iov[1].iov_base = sp->buffer + header_len;
+            iov[1].iov_len = blksize - header_len;
+        }
+    }
+
+    /* Do not send more than -n or -k ask for */
+    if (test->settings->blocks != 0 && test->blocks_sent < test->settings->blocks &&
+        test->settings->blocks - test->blocks_sent < (iperf_size_t) count)
+        count = test->settings->blocks - test->blocks_sent;
+    if (test->settings->bytes != 0 && test->bytes_sent < test->settings->bytes) {
+        iperf_size_t left = (test->settings->bytes - test->bytes_sent + blksize - 1) / blksize;
+
+        if (left < (iperf_size_t) count)
+            count = left;
+    }
+
+    iperf_time_now(&before);
+    sec = htonl(before.secs);
+    usec = htonl(before.usecs);
+    for (i = 0; i < count; i++) {
+        char *header = sp->mmsg->data + i * MMSG_HEADER_MAX;
+
+        memcpy(header, &sec, sizeof(sec));
+        memcpy(header + 4, &usec, sizeof(usec));
+        if (test->udp_counters_64bit) {
+            uint64_t pcount = htobe64(sp->packet_count + 1 + i);
+
+            memcpy(header + 8, &pcount, sizeof(pcount));
+        } else {
+            uint32_t pcount = htonl(sp->packet_count + 1 + i);
+
+            memcpy(header + 8, &pcount, sizeof(pcount));
+        }
+    }
+
+    sent = sendmmsg(sp->socket, sp->mmsg->msgs, count, 0);
+    if (sent < 0) {
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
+            if (test->debug_level >= DEBUG_LEVEL_INFO)
+                printf("UDP sendmmsg failed. errno=%s\n", strerror(errno));
+            return NET_SOFTERROR;
+        }
+        return NET_HARDERROR;
+    }
+
+    /* Datagrams that were not sent get the same numbers again */
+    sp->packet_count += sent;
+    sp->result->bytes_sent += (uint64_t) sent * blksize;
+    sp->result->bytes_sent_this_interval += (uint64_t) sent * blksize;
+
+    if (test->debug_level >= DEBUG_LEVEL_DEBUG)
+        printf("sendmmsg sent %d of %d datagrams, total %" PRIu64 " bytes\n", sent, count, sp->result->bytes_sent);
+
+    return sent * blksize;
+}
+
+/*
+ * Receive a batch of datagrams with recvmmsg(). Complete datagrams are packed
+ * at the start of the batch buffer and their size is returned in "usable".
+ * Returns the number of bytes received.
+ */
+static int
+udp_recv_mmsg(struct iperf_stream *sp, int *usable)
+{
+    int blksize = sp->settings->blksize;
+    int count = sp->settings->recv_mmsg;
+    int flags = sp->settings->recv_mmsg_wait_all ? 0 : MSG_WAITFORONE;
+    struct timespec timeout;
+    int i, received, complete = 0, bytes = 0;
+
+    *usable = 0;
+    if (sp->mmsg == NULL) {
+        sp->mmsg = alloc_mmsg(count, 1, blksize);
+        if (sp->mmsg == NULL)
+            return NET_HARDERROR;
+        for (i = 0; i < count; i++) {
+            sp->mmsg->iovs[i].iov_base = sp->mmsg->data + (size_t) i * blksize;
+            sp->mmsg->iovs[i].iov_len = blksize;
+        }
+    }
+
+    timeout.tv_sec = sp->settings->recv_mmsg_time / 1000;
+    timeout.tv_nsec = (sp->settings->recv_mmsg_time % 1000) * 1000000L;
+    received = recvmmsg(sp->socket, sp->mmsg->msgs, count, flags,
+                        sp->settings->recv_mmsg_time ? &timeout : NULL);
+    if (received < 0) {
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+            return 0;
+        return NET_HARDERROR;
+    }
+
+    for (i = 0; i < received; i++) {
+        int len = sp->mmsg->msgs[i].msg_len;
+
+        bytes += len;
+        if (len == blksize) {
+            if (complete != i)
+                memcpy(sp->mmsg->data + (size_t) complete * blksize,
+                       sp->mmsg->data + (size_t) i * blksize, blksize);
+            complete++;
+        }
+    }
+    *usable = complete * blksize;
+
+    return bytes;
+}
+
+#endif /* HAVE_UDP_MMSG */
+
+int
+iperf_udp_send_batch(struct iperf_stream *sp)
+{
+#if defined(HAVE_UDP_MMSG)
+    if (use_send_mmsg(sp)) {
+        /* A batch is never larger than a -b burst */
+        if (sp->settings->burst != 0 && sp->settings->burst < sp->settings->send_mmsg)
+            return sp->settings->burst;
+        return sp->settings->send_mmsg;
+    }
+#endif /* HAVE_UDP_MMSG */
+    return 1;
+}
+
+int
+iperf_udp_blocks(struct iperf_stream *sp, int bytes)
+{
+    /* sp->mmsg exists only for streams that batch */
+    return sp->mmsg != NULL ? bytes / sp->settings->blksize : 1;
+}
+
+void
+iperf_udp_free_mmsg(struct iperf_stream *sp)
+{
+#if defined(HAVE_UDP_MMSG)
+    if (sp->mmsg != NULL) {
+        free(sp->mmsg->msgs);
+        free(sp->mmsg->iovs);
+        free(sp->mmsg->data);
+        free(sp->mmsg);
+        sp->mmsg = NULL;
+    }
+#endif /* HAVE_UDP_MMSG */
+}
+
 /* iperf_udp_recv
  *
  * receives the data for UDP
@@ -72,6 +295,7 @@ iperf_udp_recv(struct iperf_stream *sp)
     int       buf_sz;
     char      *dgram_buf;
     char      *dgram_buf_end;
+    char      *rx_buf = sp->buffer;
     const int min_pkt_size = sizeof(uint32_t) * 3; /* sec + usec + pcount (32-bit) */
 
 #if defined(HAVE_MSG_TRUNC)
@@ -83,6 +307,14 @@ iperf_udp_recv(struct iperf_stream *sp)
 #endif /* HAVE_MSG_TRUNC */
 
     /* Configure loop parameters based on GRO availability */
+#if defined(HAVE_UDP_MMSG)
+    if (use_recv_mmsg(sp)) {
+	r = udp_recv_mmsg(sp, &buf_sz);
+	if (sp->mmsg != NULL)
+	    rx_buf = sp->mmsg->data;
+	dgram_sz = sp->settings->blksize;
+    } else
+#endif /* HAVE_UDP_MMSG */
     if (sp->test->settings->gro) {
 	size = sp->test->settings->gro_bf_size;
 	r = Nread_gro(sp->socket, sp->buffer, size, Pudp, &dgram_sz);
@@ -127,8 +359,8 @@ iperf_udp_recv(struct iperf_stream *sp)
 	    printf("received %d bytes of %d, total %" PRIu64 "\n", r, size, sp->result->bytes_received);
 
 	/* Unified loop: processes single packet when GRO off, multiple when GRO on */
-	dgram_buf = sp->buffer;
-	dgram_buf_end = sp->buffer + buf_sz;
+	dgram_buf = rx_buf;
+	dgram_buf_end = rx_buf + buf_sz;
 
 	while (buf_sz >= dgram_sz && dgram_buf + dgram_sz <= dgram_buf_end) {
 
@@ -261,6 +493,11 @@ iperf_udp_send(struct iperf_stream *sp)
     char      *dgram_buf;
     char      *dgram_buf_end;
     const int min_pkt_size = sizeof(uint32_t) * 3; /* sec + usec + pcount (32-bit) */
+
+#if defined(HAVE_UDP_MMSG)
+    if (use_send_mmsg(sp))
+        return udp_send_mmsg(sp);
+#endif /* HAVE_UDP_MMSG */
 
     /* Configure loop parameters based on GSO availability */
     if (sp->test->settings->gso) {
@@ -461,6 +698,48 @@ iperf_udp_buffercheck(struct iperf_test *test, int s)
     return rc;
 }
 
+/*
+ * Warn if a sendmmsg()/recvmmsg() batch does not fit in a socket buffer, as
+ * datagrams may then be lost.  Only a warning: the buffer sizes are unchanged.
+ */
+static void
+iperf_udp_batch_buffercheck(struct iperf_test *test, int s)
+{
+#if defined(HAVE_UDP_MMSG)
+    static const struct { int opt; const char *name; } bufs[] = {
+        { SO_SNDBUF, "sending" },
+        { SO_RCVBUF, "receiving" },
+    };
+    int count = 0;
+    int i, size;
+    socklen_t optlen;
+
+    if (!test->settings->gso) {
+        count = test->settings->send_mmsg;
+        if (test->settings->burst != 0 && test->settings->burst < count)
+            count = test->settings->burst;
+    }
+    if (!test->settings->gro && !test->settings->skip_rx_copy &&
+        test->settings->recv_mmsg > count)
+        count = test->settings->recv_mmsg;
+    if (count <= 1)
+        return;
+
+    for (i = 0; i < 2; i++) {
+        optlen = sizeof(size);
+        if (getsockopt(s, SOL_SOCKET, bufs[i].opt, &size, &optlen) < 0)
+            continue;
+        if ((int64_t) count * test->settings->blksize > size) {
+            char str[WARN_STR_LEN];
+            snprintf(str, sizeof(str),
+                     "UDP batch of %d x %d bytes > %s socket buffer size %d",
+                     count, test->settings->blksize, bufs[i].name, size);
+            warning(str);
+        }
+    }
+#endif /* HAVE_UDP_MMSG */
+}
+
 #ifdef HAVE_UDP_SEGMENT
 int
 iperf_udp_gso(struct iperf_test *test, int s)
@@ -577,6 +856,7 @@ iperf_udp_accept(struct iperf_test *test)
 		return rc;
 	}
     }
+    iperf_udp_batch_buffercheck(test, s);
 
     if (test->settings->gso)
         iperf_udp_gso(test, s);
@@ -710,6 +990,7 @@ iperf_udp_connect(struct iperf_test *test)
 		return rc;
 	}
     }
+    iperf_udp_batch_buffercheck(test, s);
 
 #if defined(HAVE_SO_MAX_PACING_RATE)
     /* If socket pacing is available and not disabled, try it. */

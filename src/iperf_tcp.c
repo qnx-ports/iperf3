@@ -117,6 +117,61 @@ iperf_tcp_send(struct iperf_stream *sp)
 }
 
 
+#if defined(SO_RCVLOWAT)
+/*
+ * Set the receive low-water mark (--recvlowat) of a data socket. Call it after
+ * the cookie exchange: the cookie can be shorter than the low-water mark.
+ */
+static int
+iperf_tcp_set_recvlowat(struct iperf_test *test, int s)
+{
+    int lowat = test->settings->recvlowat;
+    int requested;
+    int actual;
+    socklen_t len = sizeof(actual);
+
+    if (lowat == 0)
+        return 0;
+    if (lowat < 0)
+        lowat = test->settings->blksize;
+    requested = lowat;
+#if defined(__QNX__)
+    {
+        /*
+         * A low-water mark that is large compared with the receive buffer
+         * stalls the connection, because the sender stops before the mark is
+         * reached. A quarter of the buffer leaves enough room.
+         */
+        int rcvbuf;
+
+        if (getsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcvbuf, &len) < 0) {
+            i_errno = IESETRCVLOWAT;
+            return -1;
+        }
+        if (lowat > rcvbuf / 4)
+            lowat = rcvbuf / 4;
+        len = sizeof(actual);
+    }
+#endif /* __QNX__ */
+    if (setsockopt(s, SOL_SOCKET, SO_RCVLOWAT, &lowat, sizeof(lowat)) < 0 ||
+        getsockopt(s, SOL_SOCKET, SO_RCVLOWAT, &actual, &len) < 0) {
+        i_errno = IESETRCVLOWAT;
+        return -1;
+    }
+    if (test->debug)
+        printf("SO_RCVLOWAT is %d, requested %d\n", actual, requested);
+    /* The value may have been limited because of the socket receive buffer */
+    if (actual < requested && test->settings->recvlowat > 0) {
+        char str[WARN_STR_LEN];
+
+        snprintf(str, sizeof(str), "Receive low-water mark limited to %d by the socket buffer", actual);
+        warning(str);
+    }
+    return 0;
+}
+#endif /* SO_RCVLOWAT */
+
+
 /* iperf_tcp_accept
  *
  * accept a new TCP stream connection
@@ -164,6 +219,12 @@ iperf_tcp_accept(struct iperf_test * test)
         }
         close(s);
     }
+#if defined(SO_RCVLOWAT)
+    else if (iperf_tcp_set_recvlowat(test, s) < 0) {
+        close(s);
+        return -1;
+    }
+#endif /* SO_RCVLOWAT */
 
     return s;
 }
@@ -621,6 +682,15 @@ iperf_tcp_connect(struct iperf_test *test)
         i_errno = IESENDCOOKIE;
         return -1;
     }
+
+#if defined(SO_RCVLOWAT)
+    if (iperf_tcp_set_recvlowat(test, s) < 0) {
+        saved_errno = errno;
+        close(s);
+        errno = saved_errno;
+        return -1;
+    }
+#endif /* SO_RCVLOWAT */
 
     return s;
 }

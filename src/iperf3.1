@@ -222,6 +222,61 @@ preserve the less secure, but more compatible, behavior.
 Use the MPTCP variant for the current protocol. This only applies to
 TCP and enables MPTCP usage.
 .TP
+.BR --send-mmsg [=\fI#\fR]
+Send UDP datagrams in batches of \fI#\fR (1-1000, default 10) with one
+.BR sendmmsg (2)
+call.
+The option applies to the side it is given on: use it on the client for
+normal tests and on the server for reverse tests.
+All datagrams of a batch carry the same send time, and with
+.B --bitrate
+the traffic is sent in bursts of this size.
+A batch reaches the receiver as one burst, so large batches or datagrams
+can cause loss unless the socket buffers are enlarged with
+.BR --window .
+Not used for GSO sends.
+Only available where the system provides sendmmsg and recvmmsg.
+.TP
+.BR --recv-mmsg [=\fI#\fR]
+Receive up to \fI#\fR (1-1000, default 10) UDP datagrams with one
+.BR recvmmsg (2)
+call.
+The option applies to the side it is given on: use it on the server for
+normal tests and on the client for reverse tests.
+Jitter is measured when a batch is processed, so it includes the effect
+of batching.
+Not used together with GRO or when the test uses
+.BR --skip-rx-copy .
+.TP
+.BR --recv-mmsg-wait-all
+Return from recvmmsg only when a batch is complete, instead of as soon as
+at least one datagram is available.
+The datagrams of a batch that is still incomplete when the test ends are
+not counted.
+Implies
+.BR --recv-mmsg .
+.TP
+.BR --recv-mmsg-time [=\fI#\fR]
+Pass a timeout of \fI#\fR milliseconds (default 1) to recvmmsg.
+The timeout does not necessarily limit the wait for a batch to become
+complete.
+Implies
+.BR --recv-mmsg .
+.TP
+.BR --recvlowat [=\fI#\fR[KMG]]
+Set the receive low-water mark (SO_RCVLOWAT) of the TCP data sockets, so
+that a read waits until this many bytes have arrived.
+Without a value, or with 0, the block size
+.RB ( --length )
+is used.
+The option applies to the side it is given on: use it on the server for
+normal tests and on the client for reverse tests.
+The value is limited by the socket receive buffer (on QNX to a quarter of it),
+which can be enlarged with
+.BR --window .
+Data below the low-water mark that has not been read when the test ends is
+not counted.
+.TP
 .BR -d ", " --debug " "
 Emit debugging output.
 Primarily (perhaps exclusively) of use to developers.

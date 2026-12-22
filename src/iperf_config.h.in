@@ -72,6 +72,9 @@
 /* Have PTHREAD_PRIO_INHERIT. */
 #undef HAVE_PTHREAD_PRIO_INHERIT
 
+/* Define to 1 if you have the 'recvmmsg' function. */
+#undef HAVE_RECVMMSG
+
 /* Define to 1 if you have the 'sched_setaffinity' function. */
 #undef HAVE_SCHED_SETAFFINITY
 
@@ -80,6 +83,9 @@
 
 /* Define to 1 if you have the 'sendfile' function. */
 #undef HAVE_SENDFILE
+
+/* Define to 1 if you have the 'sendmmsg' function. */
+#undef HAVE_SENDMMSG
 
 /* Define to 1 if you have the 'SetProcessAffinityMask' function. */
 #undef HAVE_SETPROCESSAFFINITYMASK
@@ -114,6 +120,9 @@
 /* Define to 1 if you have the <string.h> header file. */
 #undef HAVE_STRING_H
 
+/* Define to 1 if the system has the type 'struct mmsghdr'. */
+#undef HAVE_STRUCT_MMSGHDR
+
 /* Define to 1 if the system has the type 'struct sctp_assoc_value'. */
 #undef HAVE_STRUCT_SCTP_ASSOC_VALUE
 
@@ -143,6 +152,9 @@
 
 /* Have UDP_GRO sockopt. */
 #undef HAVE_UDP_GRO
+
+/* Have sendmmsg(), recvmmsg() and struct mmsghdr. */
+#undef HAVE_UDP_MMSG
 
 /* Have UDP_SEGMENT sockopt. */
 #undef HAVE_UDP_SEGMENT
